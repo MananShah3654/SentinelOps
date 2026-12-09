@@ -1,0 +1,15 @@
+{
+  "version": 2,
+  "dgSpecHash": "m+mPA+3E63U=",
+  "success": true,
+  "projectFilePath": "G:\\Dev\\Projects\\SentinelOps\\SentinelOps.csproj",
+  "expectedPackageFiles": [
+    "G:\\Dev\\Nuget\\microsoft.extensions.apidescription.server\\6.0.5\\microsoft.extensions.apidescription.server.6.0.5.nupkg.sha512",
+    "G:\\Dev\\Nuget\\microsoft.openapi\\1.6.14\\microsoft.openapi.1.6.14.nupkg.sha512",
+    "G:\\Dev\\Nuget\\swashbuckle.aspnetcore\\6.6.2\\swashbuckle.aspnetcore.6.6.2.nupkg.sha512",
+    "G:\\Dev\\Nuget\\swashbuckle.aspnetcore.swagger\\6.6.2\\swashbuckle.aspnetcore.swagger.6.6.2.nupkg.sha512",
+    "G:\\Dev\\Nuget\\swashbuckle.aspnetcore.swaggergen\\6.6.2\\swashbuckle.aspnetcore.swaggergen.6.6.2.nupkg.sha512",
+    "G:\\Dev\\Nuget\\swashbuckle.aspnetcore.swaggerui\\6.6.2\\swashbuckle.aspnetcore.swaggerui.6.6.2.nupkg.sha512"
+  ],
+  "logs": []
+}
