@@ -5,7 +5,7 @@ using System.Collections.Concurrent;
 namespace SentinelOps.Controllers;
 
 [ApiController]
-[Route("[controller]")]
+[Route("api/[controller]")]
 public class IncidentsController : ControllerBase
 {
     private static readonly ConcurrentQueue<Incident> Incidents = new();
@@ -25,7 +25,7 @@ public class IncidentsController : ControllerBase
     }
 
     [HttpGet("simulate-error")]
-    public IActionResult SimulateError([FromServices] IWebHostEnvironment environment)
+    public IActionResult SimulateError(IWebHostEnvironment environment)
     {
         if (!environment.IsDevelopment())
             return NotFound();

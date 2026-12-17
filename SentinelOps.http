@@ -1,6 +1,17 @@
 @SentinelOps_HostAddress = http://localhost:5153
 
-GET {{SentinelOps_HostAddress}}/weatherforecast/
+GET {{SentinelOps_HostAddress}}/api/incidents
 Accept: application/json
+
+###
+
+POST {{SentinelOps_HostAddress}}/api/incidents
+Content-Type: application/json
+
+{
+  "serviceName": "Payment",
+  "errorMessage": "Database timeout",
+  "severity": "High"
+}
 
 ###

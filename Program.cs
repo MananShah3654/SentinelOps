@@ -10,11 +10,13 @@ builder.Services.AddSwaggerGen();
 var app = builder.Build();
 
 // Configure the HTTP request pipeline.
-if (app.Environment.IsDevelopment())
+// Swagger is enabled in every environment so the deployed API can be tried from the browser.
+app.UseSwagger();
+app.UseSwaggerUI(options =>
 {
-    app.UseSwagger();
-    app.UseSwaggerUI();
-}
+    options.SwaggerEndpoint("/swagger/v1/swagger.json", "SentinelOps v1");
+    options.RoutePrefix = string.Empty; // Swagger UI opens at the root URL
+});
 
 if (app.Environment.IsDevelopment())
 {
@@ -24,7 +26,5 @@ if (app.Environment.IsDevelopment())
 app.UseAuthorization();
 
 app.MapControllers();
-
-app.MapGet("/", () => Results.Ok(new { service = "SentinelOps", status = "Running" }));
 
 app.Run();
