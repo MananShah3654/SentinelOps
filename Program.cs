@@ -14,7 +14,7 @@ var app = builder.Build();
 app.UseSwagger();
 app.UseSwaggerUI(options =>
 {
-    options.SwaggerEndpoint("/swagger/v1/swagger.json", "SentinelOps v1");
+    options.SwaggerEndpoint("/swagger/v1/swagger.json", "SentinelOps CI/CD v1");
     options.RoutePrefix = string.Empty; // Swagger UI opens at the root URL
 });
 
