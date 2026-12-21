@@ -1,26 +1,39 @@
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
+using SentinelOps.Data;
 using SentinelOps.Models;
-using System.Collections.Concurrent;
 
 namespace SentinelOps.Controllers;
 
 [ApiController]
 [Route("api/[controller]")]
-public class IncidentsController : ControllerBase
+public class IncidentsController(SentinelOpsDbContext db) : ControllerBase
 {
-    private static readonly ConcurrentQueue<Incident> Incidents = new();
-
     [HttpGet]
-    public IActionResult GetIncidents()
-        => Ok(Incidents.ToArray());
+    public async Task<IActionResult> GetIncidents(
+        CancellationToken ct)
+    {
+        var incidents = await db.Incidents
+            .AsNoTracking()
+            .OrderByDescending(x => x.CreatedAt)
+            .ToListAsync(ct);
+
+        return Ok(incidents);
+    }
 
     [HttpPost]
-    public IActionResult CreateIncident(Incident incident)
+    public async Task<IActionResult> CreateIncident(
+        Incident incident,
+        CancellationToken ct)
     {
         incident.Id = Guid.NewGuid();
         incident.CreatedAt = DateTime.UtcNow;
         incident.Status = "Open";
-        Incidents.Enqueue(incident);
+
+        db.Incidents.Add(incident);
+
+        await db.SaveChangesAsync(ct);
+
         return StatusCode(201, incident);
     }
 

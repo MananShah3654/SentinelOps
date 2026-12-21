@@ -1,3 +1,6 @@
+using Microsoft.EntityFrameworkCore;
+using SentinelOps.Data;
+
 var builder = WebApplication.CreateBuilder(args);
 
 // Add services to the container.
@@ -6,6 +9,16 @@ builder.Services.AddControllers();
 // Learn more about configuring Swagger/OpenAPI at https://aka.ms/aspnetcore/swashbuckle
 builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddSwaggerGen();
+
+var connection = builder.Configuration
+    .GetConnectionString("SentinelOpsDb")
+    ?? throw new InvalidOperationException(
+        "Missing SentinelOpsDb connection.");
+
+builder.Services.AddDbContext<SentinelOpsDbContext>(
+    options => options.UseSqlServer(
+        connection,
+        sql => sql.EnableRetryOnFailure()));
 
 var app = builder.Build();
 
