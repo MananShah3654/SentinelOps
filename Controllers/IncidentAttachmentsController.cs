@@ -15,6 +15,8 @@ public class IncidentAttachmentsController(
 {
     private const long MaxFileSize = 5 * 1024 * 1024;
     private const int MaxListItems = 100;
+    private const int MaxOriginalNameLength = 100;
+    private const string OriginalNameKey = "originalName";
 
     private static readonly HashSet<string> AllowedExtensions =
         new(StringComparer.OrdinalIgnoreCase) { ".txt", ".log", ".png", ".jpg" };
@@ -46,13 +48,31 @@ public class IncidentAttachmentsController(
         var name = Guid.NewGuid().ToString("N") + extension.ToLowerInvariant();
         var blob = blobs.GetBlobClient(Prefix(id) + name);
 
+        // Keep the client's file name only as a label (blob metadata).
+        // Path.GetFileName drops any folder part such as C:\secret\x.txt.
+        var originalName = Path.GetFileName(file.FileName);
+        if (originalName.Length > MaxOriginalNameLength)
+            originalName = originalName[..MaxOriginalNameLength];
+
         await using var stream = file.OpenReadStream();
-        await blob.UploadAsync(stream, overwrite: false, cancellationToken: ct);
+        await blob.UploadAsync(
+            stream,
+            new BlobUploadOptions
+            {
+                // Metadata values must be ASCII-safe, so URL-encode the name.
+                Metadata = new Dictionary<string, string>
+                {
+                    [OriginalNameKey] = Uri.EscapeDataString(originalName)
+                },
+                // Same as overwrite: false (fail if the blob already exists).
+                Conditions = new BlobRequestConditions { IfNoneMatch = ETag.All }
+            },
+            ct);
 
         return CreatedAtAction(
             nameof(Download),
             new { id, name },
-            new { name, size = file.Length });
+            new { name, originalName, size = file.Length });
     }
 
     // GET /api/incidents/{id}/attachments
@@ -68,14 +88,16 @@ public class IncidentAttachmentsController(
         var files = new List<object>();
 
         await foreach (var blob in blobs.GetBlobsAsync(
-            traits: BlobTraits.None,
+            traits: BlobTraits.Metadata,
             states: BlobStates.None,
             prefix: prefix,
             cancellationToken: ct))
         {
+            var name = blob.Name[prefix.Length..];
             files.Add(new
             {
-                name = blob.Name[prefix.Length..],
+                name,
+                originalName = ReadOriginalName(blob.Metadata, name),
                 size = blob.Properties.ContentLength
             });
 
@@ -110,7 +132,8 @@ public class IncidentAttachmentsController(
             var response = await blobs.GetBlobClient(Prefix(id) + name)
                 .DownloadStreamingAsync(cancellationToken: ct);
 
-            return File(response.Value.Content, "application/octet-stream", name);
+            var downloadName = ReadOriginalName(response.Value.Details.Metadata, name);
+            return File(response.Value.Content, "application/octet-stream", downloadName);
         }
         catch (RequestFailedException ex) when (
             ex.Status == 404 && ex.ErrorCode == "BlobNotFound")
@@ -123,6 +146,15 @@ public class IncidentAttachmentsController(
         db.Incidents.AnyAsync(incident => incident.Id == id, ct);
 
     private static string Prefix(Guid id) => $"{id:D}/";
+
+    // Older blobs have no metadata, so fall back to the generated name.
+    private static string ReadOriginalName(
+        IDictionary<string, string>? metadata, string fallback) =>
+        metadata is not null &&
+        metadata.TryGetValue(OriginalNameKey, out var encoded) &&
+        !string.IsNullOrWhiteSpace(encoded)
+            ? Uri.UnescapeDataString(encoded)
+            : fallback;
 }
 
 public sealed class UploadAttachment
