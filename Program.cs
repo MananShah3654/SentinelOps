@@ -1,5 +1,8 @@
 using Microsoft.EntityFrameworkCore;
 using SentinelOps.Data;
+using Azure.Core;
+using Azure.Identity;
+using Azure.Storage.Blobs;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -19,6 +22,20 @@ builder.Services.AddDbContext<SentinelOpsDbContext>(
     options => options.UseSqlServer(
         connection,
         sql => sql.EnableRetryOnFailure()));
+
+var blobUri = builder.Configuration["BlobStorage:ServiceUri"]
+?? throw new InvalidOperationException("Missing BlobStorage:ServiceUri");
+
+var container = builder.Configuration["BlobStorage:ContainerName"]
+?? throw new InvalidOperationException("Missing BlobStorage:ContainerName");
+
+TokenCredential storageCredential = builder.Environment.IsDevelopment()
+? new AzureCliCredential()
+: new ManagedIdentityCredential();
+
+builder.Services.AddSingleton(
+new BlobServiceClient(new Uri(blobUri), storageCredential)
+.GetBlobContainerClient(container));
 
 var app = builder.Build();
 
