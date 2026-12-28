@@ -15,8 +15,13 @@ public class IncidentAttachmentsController(
 {
     private const long MaxFileSize = 5 * 1024 * 1024;
     private const int MaxListItems = 100;
-    private const int MaxOriginalNameLength = 100;
+    private const int MaxNameLength = 100;
+    private const int MaxSameNameFiles = 100;
     private const string OriginalNameKey = "originalName";
+
+    // Page tokens say which folder layout they belong to.
+    private const string CurrentLayoutToken = "current:";
+    private const string OldLayoutToken = "old:";
 
     private static readonly HashSet<string> AllowedExtensions =
         new(StringComparer.OrdinalIgnoreCase) { ".txt", ".log", ".png", ".jpg" };
@@ -28,51 +33,64 @@ public class IncidentAttachmentsController(
     [ProducesResponseType(StatusCodes.Status201Created)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
+    [ProducesResponseType(StatusCodes.Status409Conflict)]
     public async Task<IActionResult> Upload(
         Guid id,
         [FromForm] UploadAttachment form,
         CancellationToken ct)
     {
-        if (!await IncidentExists(id, ct))
+        var serviceName = await FindServiceName(id, ct);
+        if (serviceName is null)
             return NotFound();
 
         var file = form.File;
         if (file is null || file.Length == 0 || file.Length > MaxFileSize)
             return BadRequest("Choose a file from 1 byte to 5 MiB.");
 
-        var extension = Path.GetExtension(file.FileName);
+        var extension = Path.GetExtension(file.FileName).ToLowerInvariant();
         if (!AllowedExtensions.Contains(extension))
             return BadRequest("Allowed: .txt, .log, .png, .jpg.");
 
-        // Generated name: never trust the client's file name.
-        var name = Guid.NewGuid().ToString("N") + extension.ToLowerInvariant();
-        var blob = blobs.GetBlobClient(Prefix(id) + name);
+        // Never use the client's file name as-is: drop folders and unsafe characters.
+        var originalName = file.FileName[(file.FileName.LastIndexOfAny(['/', '\\']) + 1)..];
+        var baseName = CleanSegment(Path.GetFileNameWithoutExtension(originalName), "file");
+        var prefix = Prefix(serviceName, id);
 
-        // Keep the client's file name only as a label (blob metadata).
-        // Path.GetFileName drops any folder part such as C:\secret\x.txt.
-        var originalName = Path.GetFileName(file.FileName);
-        if (originalName.Length > MaxOriginalNameLength)
-            originalName = originalName[..MaxOriginalNameLength];
+        // task.txt, then task (2).txt, ... so an existing file is never overwritten.
+        for (var copy = 1; copy <= MaxSameNameFiles; copy++)
+        {
+            var name = copy == 1 ? baseName + extension : $"{baseName} ({copy}){extension}";
 
-        await using var stream = file.OpenReadStream();
-        await blob.UploadAsync(
-            stream,
-            new BlobUploadOptions
+            try
             {
-                // Metadata values must be ASCII-safe, so URL-encode the name.
-                Metadata = new Dictionary<string, string>
-                {
-                    [OriginalNameKey] = Uri.EscapeDataString(originalName)
-                },
-                // Same as overwrite: false (fail if the blob already exists).
-                Conditions = new BlobRequestConditions { IfNoneMatch = ETag.All }
-            },
-            ct);
+                await using var stream = file.OpenReadStream();
+                await blobs.GetBlobClient(prefix + name).UploadAsync(
+                    stream,
+                    new BlobUploadOptions
+                    {
+                        // Metadata values must be ASCII-safe, so URL-encode the name.
+                        Metadata = new Dictionary<string, string>
+                        {
+                            [OriginalNameKey] = Uri.EscapeDataString(originalName)
+                        },
+                        // Same as overwrite: false (fail if the blob already exists).
+                        Conditions = new BlobRequestConditions { IfNoneMatch = ETag.All }
+                    },
+                    ct);
+            }
+            catch (RequestFailedException ex) when (
+                ex.ErrorCode == "BlobAlreadyExists")
+            {
+                continue;
+            }
 
-        return CreatedAtAction(
-            nameof(Download),
-            new { id, name },
-            new { name, originalName, size = file.Length });
+            return CreatedAtAction(
+                nameof(Download),
+                new { id, name },
+                new { name, originalName, size = file.Length });
+        }
+
+        return Conflict("Too many files with this name. Rename the file and try again.");
     }
 
     // GET /api/incidents/{id}/attachments
@@ -81,22 +99,25 @@ public class IncidentAttachmentsController(
     [ProducesResponseType(StatusCodes.Status404NotFound)]
     public async Task<IActionResult> List(Guid id, CancellationToken ct)
     {
-        if (!await IncidentExists(id, ct))
+        var serviceName = await FindServiceName(id, ct);
+        if (serviceName is null)
             return NotFound();
 
-        var prefix = Prefix(id);
         var files = new List<object>();
 
-        await foreach (var blob in blobs.GetBlobsAsync(
-            traits: BlobTraits.Metadata,
-            states: BlobStates.None,
-            prefix: prefix,
-            cancellationToken: ct))
+        foreach (var prefix in new[] { Prefix(serviceName, id), OldPrefix(id) })
         {
-            files.Add(ToListItem(blob, prefix));
+            await foreach (var blob in blobs.GetBlobsAsync(
+                traits: BlobTraits.Metadata,
+                states: BlobStates.None,
+                prefix: prefix,
+                cancellationToken: ct))
+            {
+                files.Add(ToListItem(blob, prefix));
 
-            if (files.Count == MaxListItems)
-                break;
+                if (files.Count == MaxListItems)
+                    return Ok(files);
+            }
         }
 
         return Ok(files);
@@ -116,30 +137,42 @@ public class IncidentAttachmentsController(
         if (pageSize is < 1 or > MaxListItems)
             return BadRequest($"pageSize must be between 1 and {MaxListItems}.");
 
-        if (!await IncidentExists(id, ct))
+        var serviceName = await FindServiceName(id, ct);
+        if (serviceName is null)
             return NotFound();
 
-        var prefix = Prefix(id);
+        // Current folder first, then files uploaded under the old layout.
+        var old = false;
+        string? azureToken = null;
+        if (continuationToken is not null)
+        {
+            old = continuationToken.StartsWith(OldLayoutToken, StringComparison.Ordinal);
+            var marker = old ? OldLayoutToken : CurrentLayoutToken;
+            if (!continuationToken.StartsWith(marker, StringComparison.Ordinal))
+                return BadRequest("The supplied continuation token was rejected.");
+
+            azureToken = continuationToken[marker.Length..];
+        }
+
+        var prefix = old ? OldPrefix(id) : Prefix(serviceName, id);
         var pages = blobs.GetBlobsAsync(
                 traits: BlobTraits.Metadata,
                 states: BlobStates.None,
                 prefix: prefix,
                 cancellationToken: ct)
-            .AsPages(continuationToken, pageSize);
+            .AsPages(string.IsNullOrEmpty(azureToken) ? null : azureToken, pageSize);
+
+        var items = new List<object>();
+        string? next = null;
 
         try
         {
             // Read one page only; the client asks for the next with the token.
             await foreach (var page in pages)
             {
-                return Ok(new
-                {
-                    items = page.Values.Select(blob => ToListItem(blob, prefix)),
-                    // The SDK returns an empty string on the last page.
-                    continuationToken = string.IsNullOrEmpty(page.ContinuationToken)
-                        ? null
-                        : page.ContinuationToken
-                });
+                items.AddRange(page.Values.Select(blob => ToListItem(blob, prefix)));
+                next = page.ContinuationToken;
+                break;
             }
         }
         catch (RequestFailedException ex) when (
@@ -148,7 +181,11 @@ public class IncidentAttachmentsController(
             return BadRequest("The supplied continuation token was rejected.");
         }
 
-        return Ok(new { items = Array.Empty<object>(), continuationToken = (string?)null });
+        var nextToken = !string.IsNullOrEmpty(next)
+            ? (old ? OldLayoutToken : CurrentLayoutToken) + next
+            : old ? null : OldLayoutToken;
+
+        return Ok(new { items, continuationToken = nextToken });
     }
 
     // GET /api/incidents/{id}/attachments/{name}
@@ -160,35 +197,59 @@ public class IncidentAttachmentsController(
         string name,
         CancellationToken ct)
     {
-        // Only names this API generated are valid: {32 hex chars}.{allowed ext}
+        // Only names this API could have saved are valid.
         var extension = Path.GetExtension(name);
-        if (!AllowedExtensions.Contains(extension) ||
-            !Guid.TryParseExact(Path.GetFileNameWithoutExtension(name), "N", out _) ||
-            name.Contains('/') || name.Contains('\\'))
+        if (!AllowedExtensions.Contains(extension) || name.Contains('/') || name.Contains('\\'))
             return NotFound();
 
-        if (!await IncidentExists(id, ct))
+        var serviceName = await FindServiceName(id, ct);
+        if (serviceName is null)
             return NotFound();
 
-        try
+        foreach (var prefix in new[] { Prefix(serviceName, id), OldPrefix(id) })
         {
-            var response = await blobs.GetBlobClient(Prefix(id) + name)
-                .DownloadStreamingAsync(cancellationToken: ct);
+            try
+            {
+                var response = await blobs.GetBlobClient(prefix + name)
+                    .DownloadStreamingAsync(cancellationToken: ct);
 
-            var downloadName = ReadOriginalName(response.Value.Details.Metadata, name);
-            return File(response.Value.Content, "application/octet-stream", downloadName);
+                var downloadName = ReadOriginalName(response.Value.Details.Metadata, name);
+                return File(response.Value.Content, "application/octet-stream", downloadName);
+            }
+            catch (RequestFailedException ex) when (
+                ex.Status == 404 && ex.ErrorCode == "BlobNotFound")
+            {
+                // Try the next layout.
+            }
         }
-        catch (RequestFailedException ex) when (
-            ex.Status == 404 && ex.ErrorCode == "BlobNotFound")
-        {
-            return NotFound();
-        }
+
+        return NotFound();
     }
 
-    private Task<bool> IncidentExists(Guid id, CancellationToken ct) =>
-        db.Incidents.AnyAsync(incident => incident.Id == id, ct);
+    private Task<string?> FindServiceName(Guid id, CancellationToken ct) =>
+        db.Incidents
+            .Where(incident => incident.Id == id)
+            .Select(incident => incident.ServiceName)
+            .FirstOrDefaultAsync(ct);
 
-    private static string Prefix(Guid id) => $"{id:D}/";
+    // {service name}/{incident id}/ - the ID keeps incidents with the same name apart.
+    private static string Prefix(string serviceName, Guid id) =>
+        $"{CleanSegment(serviceName, "unnamed")}/{id:D}/";
+
+    // Files uploaded before the service-name folders were added.
+    private static string OldPrefix(Guid id) => $"{id:D}/";
+
+    // Makes text safe to use as one folder or file name inside a blob path.
+    private static string CleanSegment(string value, string fallback)
+    {
+        var cleaned = new string(value
+            .Select(c => char.IsControl(c) || "/\\?#%".Contains(c) ? '_' : c)
+            .Take(MaxNameLength)
+            .ToArray())
+            .Trim(' ', '.');
+
+        return cleaned.Length == 0 ? fallback : cleaned;
+    }
 
     private static object ToListItem(BlobItem blob, string prefix)
     {
