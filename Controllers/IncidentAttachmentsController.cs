@@ -93,19 +93,62 @@ public class IncidentAttachmentsController(
             prefix: prefix,
             cancellationToken: ct))
         {
-            var name = blob.Name[prefix.Length..];
-            files.Add(new
-            {
-                name,
-                originalName = ReadOriginalName(blob.Metadata, name),
-                size = blob.Properties.ContentLength
-            });
+            files.Add(ToListItem(blob, prefix));
 
             if (files.Count == MaxListItems)
                 break;
         }
 
         return Ok(files);
+    }
+
+    // GET /api/incidents/{id}/attachments/page?pageSize=20&continuationToken=...
+    [HttpGet("page")]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    public async Task<IActionResult> ListPage(
+        Guid id,
+        CancellationToken ct,
+        [FromQuery] int pageSize = 20,
+        [FromQuery] string? continuationToken = null)
+    {
+        if (pageSize is < 1 or > MaxListItems)
+            return BadRequest($"pageSize must be between 1 and {MaxListItems}.");
+
+        if (!await IncidentExists(id, ct))
+            return NotFound();
+
+        var prefix = Prefix(id);
+        var pages = blobs.GetBlobsAsync(
+                traits: BlobTraits.Metadata,
+                states: BlobStates.None,
+                prefix: prefix,
+                cancellationToken: ct)
+            .AsPages(continuationToken, pageSize);
+
+        try
+        {
+            // Read one page only; the client asks for the next with the token.
+            await foreach (var page in pages)
+            {
+                return Ok(new
+                {
+                    items = page.Values.Select(blob => ToListItem(blob, prefix)),
+                    // The SDK returns an empty string on the last page.
+                    continuationToken = string.IsNullOrEmpty(page.ContinuationToken)
+                        ? null
+                        : page.ContinuationToken
+                });
+            }
+        }
+        catch (RequestFailedException ex) when (
+            continuationToken is not null && ex.Status == 400)
+        {
+            return BadRequest("The supplied continuation token was rejected.");
+        }
+
+        return Ok(new { items = Array.Empty<object>(), continuationToken = (string?)null });
     }
 
     // GET /api/incidents/{id}/attachments/{name}
@@ -146,6 +189,17 @@ public class IncidentAttachmentsController(
         db.Incidents.AnyAsync(incident => incident.Id == id, ct);
 
     private static string Prefix(Guid id) => $"{id:D}/";
+
+    private static object ToListItem(BlobItem blob, string prefix)
+    {
+        var name = blob.Name[prefix.Length..];
+        return new
+        {
+            name,
+            originalName = ReadOriginalName(blob.Metadata, name),
+            size = blob.Properties.ContentLength
+        };
+    }
 
     // Older blobs have no metadata, so fall back to the generated name.
     private static string ReadOriginalName(
