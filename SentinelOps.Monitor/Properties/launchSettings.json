@@ -1,0 +1,9 @@
+{
+  "profiles": {
+    "SentinelOps_Monitor": {
+      "commandName": "Project",
+      "commandLineArgs": "--port 7044",
+      "launchBrowser": false
+    }
+  }
+}

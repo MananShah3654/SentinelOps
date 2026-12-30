@@ -1,3 +1,8 @@
 bin/
 obj/
 .vs/
+
+# Azurite local storage emulator data
+__azurite_db*__.json
+__blobstorage__/
+__queuestorage__/

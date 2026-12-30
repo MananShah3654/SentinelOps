@@ -7,6 +7,14 @@
     <UserSecretsId>48f26207-77bd-426f-b44d-5894f4ce5058</UserSecretsId>
   </PropertyGroup>
 
+  <!-- The Functions monitor is a separate project; keep its files out of the API build and publish. -->
+  <ItemGroup>
+    <Compile Remove="SentinelOps.Monitor\**" />
+    <Content Remove="SentinelOps.Monitor\**" />
+    <EmbeddedResource Remove="SentinelOps.Monitor\**" />
+    <None Remove="SentinelOps.Monitor\**" />
+  </ItemGroup>
+
   <ItemGroup>
     <PackageReference Include="Azure.Identity" Version="1.21.0" />
     <PackageReference Include="Azure.Storage.Blobs" Version="12.30.2" />

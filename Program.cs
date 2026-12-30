@@ -57,4 +57,7 @@ app.UseAuthorization();
 
 app.MapControllers();
 
+app.MapGet("/health/live", () =>
+    Results.Ok(new { status = "alive" }));
+
 app.Run();
